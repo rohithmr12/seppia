@@ -171,7 +171,7 @@ seal_decode_kernel(const SealDecodeParams p) {
     SealSoft<k_ntn> st;
     st.init();
 
-    auto fix_score = [&](int key, int row, float sc, int kbase, bool own, bool near) -> float {
+    auto fix_score = [&](int key, int row, float sc, int kbase, bool own, bool in_reach) -> float {
         const int t = row / k_gqa;
         int d;
         bool ok;
@@ -189,7 +189,7 @@ seal_decode_kernel(const SealDecodeParams p) {
             d = own ? (t - key) : (p0 + t - (kbase + key));
             ok = row < k_rows && (own ? (key <= t) : (kbase + key < p0));
         }
-        if (near && ok && d < k_rel_extent) {
+        if (in_reach && ok && d < k_rel_extent) {
             const float* rl = f32(L::k_reld) + row * k_rel_dim;
             float bsum = 0.0f;
 #pragma unroll
@@ -234,7 +234,7 @@ seal_decode_kernel(const SealDecodeParams p) {
                 const int bi = is_sink ? d_idx : (nb_seal_end + (d_idx - nb_sink));
                 const int kbase = bi * k_seal_blk;
                 const int valid = min(k_seal_blk, p0 - kbase);
-                const bool near = !is_sink || (p0 - kbase - (k_seal_blk - 1) < k_rel_extent);
+                const bool in_reach = !is_sink || (p0 - kbase - (k_seal_blk - 1) < k_rel_extent);
                 const uint16_t* kb =
                     is_sink ? (ks_g + kbase * k_d)
                             : (kw_g + ((kbase - k_seal_sink) & (k_seal_ring - 1)) * k_d);
@@ -244,7 +244,7 @@ seal_decode_kernel(const SealDecodeParams p) {
                 attend_bf16_block<k_ntn>(
                     kb, vb, valid, qfrag,
                     [&](int key, int row, float sc) {
-                        return fix_score(key, row, sc, kbase, false, near);
+                        return fix_score(key, row, sc, kbase, false, in_reach);
                     },
                     st, lane);
             }
