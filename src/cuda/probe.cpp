@@ -2,8 +2,10 @@
 
 #include "core/checked.h"
 #include "core/os.h"
+#include "core/perf.h"
 #include "cuda/check.h"
 #include "cuda/error.h"
+#include "cuda/heap.h"
 #include "cuda/nvml.h"
 #include "seppia/mem.h"
 
@@ -11,11 +13,13 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -105,9 +109,11 @@ DeviceVramInfo query_vram_locked(int device) {
     return {free_bytes, total_bytes};
 }
 
-std::size_t free_device_bytes(int device) {
-    const auto info = query_vram_locked(device);
-    return std::min(info.free_bytes, nvml_free_bytes(device).value_or(info.free_bytes));
+DeviceVramInfo reported_vram(int device) {
+    auto info = query_vram_locked(device);
+    info.free_bytes = mem::device_free_bytes(info.free_bytes, nvml_free_bytes(device),
+                                             info.total_bytes, is_native_wddm(device));
+    return info;
 }
 
 std::size_t record_or_get_external_baseline(int device, std::size_t initial_external_bytes,
@@ -135,18 +141,15 @@ std::optional<std::size_t> process_usage_bytes_for(int device, std::size_t min_o
 }
 
 Reading sample_device(int device, std::size_t owned_bytes, bool is_unified_memory) {
-    const auto info = query_vram_locked(device);
-    const auto nvml_free = nvml_free_bytes(device);
-    const std::size_t reported_free =
-        nvml_free ? std::min(info.free_bytes, *nvml_free) : info.free_bytes;
+    const auto info = reported_vram(device);
     const auto nvml_proc = process_usage_bytes_for(device, owned_bytes);
     const std::size_t device_used =
-        info.total_bytes > reported_free ? (info.total_bytes - reported_free) : std::size_t{0};
+        info.total_bytes > info.free_bytes ? (info.total_bytes - info.free_bytes) : std::size_t{0};
     const std::size_t baseline =
         record_or_get_external_baseline(device, device_used, owned_bytes == 0);
     const std::size_t host_total = is_unified_memory ? os::ram_total_bytes() : 0;
     return mem::observe_device_reading(mem::DeviceObservationInput{
-        .reported_free_bytes = reported_free,
+        .reported_free_bytes = info.free_bytes,
         .total_bytes = info.total_bytes,
         .owned_bytes = owned_bytes,
         .nvml_process_usage_bytes = nvml_proc,
@@ -242,7 +245,7 @@ std::size_t available_vram_above_floor(int device, std::size_t floor_bytes) {
         const auto current = ledger.probe(target).value();
         return current.account.headroom_bytes(floor_bytes);
     }
-    const auto free_bytes = free_device_bytes(device);
+    const auto free_bytes = reported_vram(device).free_bytes;
     return free_bytes > floor_bytes ? free_bytes - floor_bytes : 0;
 }
 
@@ -290,6 +293,21 @@ std::optional<std::size_t> nvml_free_bytes(int device) {
         throw std::runtime_error("invalid NVML memory reading");
     }
     return checked::narrow<std::size_t>(info.free);
+}
+
+bool is_native_wddm(int device) noexcept {
+    return os::k_is_windows && detail::is_wddm_device(device);
+}
+
+void wait_free_settled(int device) {
+    if (!is_native_wddm(device) || !nvml_free_bytes(device)) return;
+    const bool settled = mem::wait_free_settled(
+        [device] { return nvml_free_bytes(device); },
+        [] { std::this_thread::sleep_for(std::chrono::milliseconds(mem::k_settle_interval_ms)); });
+    if (!settled) {
+        perf::state().note_engine("vram_reading_unsettled",
+                                  "NVML free VRAM kept changing; continuing with the last reading");
+    }
 }
 
 std::optional<std::size_t> process_usage_bytes(int device) {

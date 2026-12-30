@@ -146,6 +146,7 @@ struct StartupElasticFillInput {
     std::size_t spent_graph_bytes = 0;
     int extra_resident_verify_pairs = 0;
     std::size_t bytes_to_full_direct = 0;
+    std::size_t fill_slack_bytes = 0;
     std::size_t steady_primary_floor_bytes = 0;
     std::size_t cur_free_bytes = 0;
     std::size_t cur_owned_bytes = 0;

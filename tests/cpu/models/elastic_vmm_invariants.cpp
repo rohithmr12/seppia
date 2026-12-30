@@ -3267,6 +3267,17 @@ void test_issue661a_plan_startup_elastic_fill_wddm_budget_cap() {
     SEPPIA_TEST_CHECK(zero_pool_plan.allow_direct);
     SEPPIA_TEST_CHECK(zero_pool_plan.expects_dual_dispatch);
 
+    const auto min_direct_free_bytes = [&](std::size_t fill_slack_bytes) {
+        models::StartupElasticFillInput in_direct = zero_pool_direct;
+        in_direct.fill_slack_bytes = fill_slack_bytes;
+        in_direct.cur_free_bytes = 0;
+        while (!models::plan_startup_elastic_fill(in_direct).allow_direct) {
+            in_direct.cur_free_bytes += k_mib;
+        }
+        return in_direct.cur_free_bytes;
+    };
+    SEPPIA_TEST_EQ(min_direct_free_bytes(128 * k_mib), min_direct_free_bytes(0) + 128 * k_mib);
+
     models::StartupElasticFillInput tight_direct = zero_pool_direct;
     tight_direct.cur_free_bytes = 2000 * k_mib;
     const models::StartupElasticFillPlan tight_plan =
@@ -3603,6 +3614,34 @@ void test_issue590_progressive_fill_backoff() {
         SEPPIA_TEST_CHECK(res.partial);
         SEPPIA_TEST_EQ(*std::ranges::min_element(res.committed_counts), k_floor);
         SEPPIA_TEST_EQ(mapped_extra, std::size_t{0});
+    }
+
+    {
+        constexpr std::size_t k_floor_bytes = 1408 * k_mib;
+        constexpr std::size_t k_late_loss = 585728;
+        const std::size_t start_free = k_floor_bytes + full_extra_bytes / 2;
+        for (const bool is_native_wddm : {false, true}) {
+            const std::size_t slack = mem::fill_slack_bytes(is_native_wddm);
+            std::size_t mapped_extra = 0;
+            const auto observe = [&]() -> mem::Snapshot {
+                mem::Snapshot snap{};
+                snap.limits.push_back({
+                    {mem::ResourceKind::device, 0},
+                    mem::Account{.free_bytes = start_free - mapped_extra,
+                                       .floor_bytes = k_floor_bytes},
+                    true,
+                });
+                return snap;
+            };
+            const auto resize = [&](std::span<const int> counts) {
+                mapped_extra = total_extra_bytes(counts);
+            };
+            const auto res =
+                moe::fill_cache(0, layers, base_planes, observe, resize, resize, slack);
+            SEPPIA_TEST_CHECK(*std::ranges::min_element(res.committed_counts) > k_floor);
+            const std::size_t settled_free = start_free - mapped_extra - k_late_loss;
+            SEPPIA_TEST_EQ(settled_free >= k_floor_bytes, is_native_wddm);
+        }
     }
 }
 

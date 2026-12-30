@@ -112,7 +112,8 @@ StartupElasticFillPlan plan_startup_elastic_fill(const StartupElasticFillInput& 
             direct_fill_avail =
                 std::min(direct_fill_avail, mem::sat_sub(*dual_cap_bytes, in.cur_owned_bytes));
         }
-        out.allow_direct = in.bytes_to_full_direct <= direct_fill_avail;
+        out.allow_direct =
+            mem::sat_add(in.bytes_to_full_direct, in.fill_slack_bytes) <= direct_fill_avail;
     } else {
         out.allow_direct = true;
     }

@@ -758,6 +758,65 @@ void test_vmm_wddm_step_alignment() {
     SEPPIA_TEST_EQ(cuda::choose_vmm_grow_step_bytes(k_64m, k_64m, k_3m, true, false) % k_3m, 0u);
 }
 
+void test_native_wddm_free_follows_nvml() {
+    constexpr std::size_t k_mib = std::size_t{1} << 20;
+    constexpr std::size_t k_total = 16375 * k_mib;
+    constexpr std::size_t k_frozen_cuda = 4154 * k_mib;
+    for (const std::size_t nvml_mib : {11078u, 8256u, 879u}) {
+        const std::size_t nvml = nvml_mib * k_mib;
+        SEPPIA_TEST_EQ(mem::device_free_bytes(k_frozen_cuda, nvml, k_total, true), nvml);
+        SEPPIA_TEST_EQ(mem::device_free_bytes(k_frozen_cuda, nvml, k_total, false),
+                       std::min(k_frozen_cuda, nvml));
+    }
+    SEPPIA_TEST_EQ(mem::device_free_bytes(k_frozen_cuda, std::nullopt, k_total, true),
+                   k_frozen_cuda);
+    SEPPIA_TEST_EQ(mem::device_free_bytes(k_frozen_cuda, k_total + k_mib, k_total, true),
+                   k_total);
+}
+
+void test_wait_free_settled() {
+    constexpr std::size_t k_mib = std::size_t{1} << 20;
+    std::size_t reads = 0;
+    std::optional<std::size_t> last{};
+    const auto settles = [&](auto free_mib) {
+        reads = 0;
+        return mem::wait_free_settled(
+            [&]() -> std::optional<std::size_t> {
+                const std::optional<std::size_t> mib = free_mib(reads++);
+                last = mib ? std::optional{*mib * k_mib} : std::nullopt;
+                return last;
+            },
+            [] {});
+    };
+
+    const std::vector<std::size_t> lagging{9444, 9186, 8972, 8676, 8496};
+    SEPPIA_TEST_CHECK(settles([&](std::size_t i) {
+        return std::optional{lagging[std::min(i, lagging.size() - 1)]};
+    }));
+    SEPPIA_TEST_EQ(*last, 8496 * k_mib);
+
+    constexpr std::size_t k_lag_reads = 50 / mem::k_settle_interval_ms;
+    SEPPIA_TEST_CHECK(settles([](std::size_t i) {
+        return std::optional<std::size_t>{i <= 2 * k_lag_reads ? 11150 : 8500};
+    }));
+    SEPPIA_TEST_EQ(*last, 8500 * k_mib);
+
+    SEPPIA_TEST_CHECK(settles([](std::size_t i) {
+        return std::optional<std::size_t>{1000 - std::min<std::size_t>(i, 12)};
+    }));
+    SEPPIA_TEST_EQ(*last, 988 * k_mib);
+
+    SEPPIA_TEST_CHECK(!settles([](std::size_t i) {
+        return std::optional<std::size_t>{100000 - 100 * i};
+    }));
+    SEPPIA_TEST_EQ(reads, static_cast<std::size_t>(mem::k_settle_max_reads));
+
+    SEPPIA_TEST_CHECK(!settles([](std::size_t i) {
+        return i < 3 ? std::optional<std::size_t>{9000} : std::nullopt;
+    }));
+    SEPPIA_TEST_EQ(reads, 4u);
+}
+
 }  // namespace
 
 int main() {
@@ -783,5 +842,7 @@ int main() {
         test_observe_device_reading_wddm_wsl2_uma_and_linux();
         test_launch_timeout_pin_status_and_vmm_classifiers();
         test_vmm_wddm_step_alignment();
+        test_native_wddm_free_follows_nvml();
+        test_wait_free_settled();
     });
 }

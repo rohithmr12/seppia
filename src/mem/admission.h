@@ -273,6 +273,42 @@ class Ledger {
 std::size_t available_ram_above_floor(const Ledger* ledger, const os::HostMemInfo& mem,
                                       std::size_t floor_bytes = 0) noexcept;
 
+constexpr std::size_t device_free_bytes(std::size_t cuda_free_bytes,
+                                        std::optional<std::size_t> nvml_free_bytes,
+                                        std::size_t total_bytes, bool is_native_wddm) noexcept {
+    if (!nvml_free_bytes) return cuda_free_bytes;
+    if (is_native_wddm) return (std::min)(*nvml_free_bytes, total_bytes);
+    return (std::min)(cuda_free_bytes, *nvml_free_bytes);
+}
+
+constexpr std::size_t fill_slack_bytes(bool is_native_wddm) noexcept {
+    return is_native_wddm ? std::size_t{128} << 20 : std::size_t{0};
+}
+
+inline constexpr int k_settle_interval_ms = 10;
+inline constexpr int k_settle_stable_reads = 12;
+inline constexpr int k_settle_max_reads = 60;
+inline constexpr std::size_t k_settle_tolerance_bytes = std::size_t{4} << 20;
+
+template <typename ReadFn, typename WaitFn>
+bool wait_free_settled(ReadFn&& read, WaitFn&& wait) {
+    std::optional<std::size_t> anchor = read();
+    for (int reads = 1, stable = 0; anchor && reads < k_settle_max_reads; ++reads) {
+        wait();
+        const std::optional<std::size_t> free_bytes = read();
+        if (!free_bytes) return false;
+        const std::size_t drift =
+            *free_bytes > *anchor ? *free_bytes - *anchor : *anchor - *free_bytes;
+        if (drift > k_settle_tolerance_bytes) {
+            stable = 0;
+            anchor = free_bytes;
+        } else if (++stable == k_settle_stable_reads) {
+            return true;
+        }
+    }
+    return false;
+}
+
 struct DeviceObservationInput {
     std::size_t reported_free_bytes = 0;
     std::size_t total_bytes = 0;

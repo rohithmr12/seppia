@@ -379,6 +379,7 @@ void MoeCache::fill_verify_device(int device, Stream stream) {
     auto& ledger = cuda::memory_ledger();
     const mem::Resource dev_res{mem::ResourceKind::device, device};
     cuda::sync_setup(stream);
+    cuda::wait_free_settled(device);
     ledger.refresh(cuda::observe_memory, false, std::span(&dev_res, 1));
     ledger.verify(std::span(&dev_res, 1));
 }
@@ -419,7 +420,9 @@ MoeCache::FillPass MoeCache::fill_pass(int device, Stream stream, bool remap_onl
         verify();
     };
 
-    const CacheFill fill_res = fill_cache(device, layers, base, observe, grow_to, shrink_to);
+    const CacheFill fill_res =
+        fill_cache(device, layers, base, observe, grow_to, shrink_to,
+                   mem::fill_slack_bytes(cuda::is_native_wddm(device)));
     for (std::size_t i = 0; i < tables.size(); ++i) {
         auto& table = *tables[i];
         if (table.live_slots == fill_res.committed_counts[i]) continue;

@@ -100,6 +100,14 @@ std::size_t moe_bytes_to_full_direct(std::span<const MoePlaneSpec> planes) {
     return total;
 }
 
+void reserve_fill_slack(mem::Snapshot& snapshot, int device, std::size_t slack_bytes) {
+    const mem::Resource target{mem::ResourceKind::device, device};
+    for (auto& limit : snapshot.limits) {
+        if (limit.resource != target) continue;
+        limit.account.floor_bytes += std::min(slack_bytes, limit.account.headroom_bytes());
+    }
+}
+
 std::vector<int> fit_cache_prefix(const mem::Snapshot& snapshot, int device,
                                   std::span<const mem::CacheLayer> layers,
                                   std::span<const MoePlaneSpec> planes) {

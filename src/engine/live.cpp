@@ -574,6 +574,7 @@ class LiveEngine final : public Engine {
         }
         if (cache) {
             auto& charges = cuda::memory_ledger();
+            cuda::wait_free_settled(device_index_);
             charges.refresh(cuda::observe_memory);
             const auto dev_now = charges.probe({mem::ResourceKind::device, device_index_});
             const std::size_t cur_free = dev_now ? dev_now->account.free_bytes : 0;
@@ -620,6 +621,7 @@ class LiveEngine final : public Engine {
                     .bytes_to_full_direct =
                         cache->can_become_direct() ? cache->bytes_to_full_direct()
                                                    : std::size_t{0},
+                    .fill_slack_bytes = mem::fill_slack_bytes(cuda::is_native_wddm(device_index_)),
                     .steady_primary_floor_bytes = steady_primary_floor,
                     .cur_free_bytes = cur_free,
                     .cur_owned_bytes = cur_owned,
@@ -644,6 +646,7 @@ class LiveEngine final : public Engine {
                     prepare_worker(committed_plan_.pool, steady_primary_floor, params.use_graphs);
                     if (direct) prepared_after_fill = true;
                     if (!direct && !fill_budget) {
+                        cuda::wait_free_settled(device_index_);
                         charges.refresh(cuda::observe_memory);
                         const auto dev_retry =
                             charges.probe({mem::ResourceKind::device, device_index_});

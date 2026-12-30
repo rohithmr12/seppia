@@ -1999,6 +1999,7 @@ void SpillMoe::fill(Stream stream) {
     const mem::Resource dev_res{mem::ResourceKind::device, impl.cfg.device_id};
     auto& ledger = cuda::memory_ledger();
     const auto verify = [&] {
+        cuda::wait_free_settled(impl.cfg.device_id);
         ledger.refresh(cuda::observe_memory, false, {&dev_res, 1});
         ledger.verify({&dev_res, 1});
     };
@@ -2031,7 +2032,8 @@ void SpillMoe::fill(Stream stream) {
         verify();
     };
     const CacheFill fill_res =
-        fill_cache(impl.cfg.device_id, view.layers, view.planes, observe, grow_to, shrink_to);
+        fill_cache(impl.cfg.device_id, view.layers, view.planes, observe, grow_to, shrink_to,
+                   mem::fill_slack_bytes(cuda::is_native_wddm(impl.cfg.device_id)));
     const auto& counts = fill_res.committed_counts;
     if (fill_res.partial) {
         const int kept_min = counts.empty() ? 0 : *std::ranges::min_element(counts);

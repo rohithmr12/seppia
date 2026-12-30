@@ -86,6 +86,7 @@ std::size_t moe_bytes_to_full_direct(std::span<const MoePlaneSpec> planes);
 std::vector<int> fit_cache_prefix(const mem::Snapshot& snapshot, int device,
                                   std::span<const mem::CacheLayer> layers,
                                   std::span<const MoePlaneSpec> planes);
+void reserve_fill_slack(mem::Snapshot& snapshot, int device, std::size_t slack_bytes);
 MoeBorrowPlan plan_moe_borrow_counts(std::span<const mem::CacheLayer> layers,
                                      std::span<const int> live,
                                      std::span<const MoePlaneSpec> planes,
@@ -103,7 +104,8 @@ SpillStats summarize_spill_stats_plan(const MoeCacheSnapshot& cache,
 template <typename ObserveFn, typename ApplyFn, typename RollbackFn>
 CacheFill fill_cache(int device, std::span<const mem::CacheLayer> layers,
                      std::span<const MoePlaneSpec> base_planes, ObserveFn&& observe_snapshot,
-                     ApplyFn&& apply_prefix, RollbackFn&& rollback_to_prefix) {
+                     ApplyFn&& apply_prefix, RollbackFn&& rollback_to_prefix,
+                     std::size_t slack_bytes = 0) {
     constexpr int k_max_backoff_probes = 8;
     const mem::CacheSchedule schedule(layers);
     const auto extra_of = [&](std::span<const int> counts) {
@@ -116,8 +118,13 @@ CacheFill fill_cache(int device, std::span<const mem::CacheLayer> layers,
         return sum;
     };
 
-    const std::vector<int> requested =
-        fit_cache_prefix(observe_snapshot(), device, layers, base_planes);
+    const auto fit_observed = [&] {
+        mem::Snapshot snapshot = observe_snapshot();
+        reserve_fill_slack(snapshot, device, slack_bytes);
+        return fit_cache_prefix(snapshot, device, layers, base_planes);
+    };
+
+    const std::vector<int> requested = fit_observed();
     const std::size_t requested_extra = extra_of(requested);
     CacheFill out{
         .requested_counts = requested,
@@ -143,8 +150,7 @@ CacheFill fill_cache(int device, std::span<const mem::CacheLayer> layers,
 
     std::size_t refreshed_extra = 0;
     try {
-        refreshed_extra =
-            extra_of(fit_cache_prefix(observe_snapshot(), device, layers, base_planes));
+        refreshed_extra = extra_of(fit_observed());
     } catch (const mem::Exhausted&) {
         refreshed_extra = 0;
     }
